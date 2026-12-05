@@ -16,9 +16,13 @@ This page lists the `flock` commands. The other pages show where to find each ac
 | `flock uninstall [--purge]` | Remove Flock. Keeps site settings and databases unless `--purge` is given |
 | `flock status` | Show the state of the daemon and its services |
 | `flock restart` | Restart the daemon and all services |
-| `flock logs [name] [-n 50] [-f]` | Show service logs (daemon, web, php8.5-fpm on macOS and Linux or php8.5-cgi on Windows, postgres, …). Without a name, lists the logs |
+| `flock start` | Start the daemon and all services after `flock stop` or after quitting the app |
+| `flock stop` | Stop the daemon and all services until `flock start` or until the Flock app is opened |
+| `flock logs [name] [-n 50] [-f]` | Show service logs (daemon, web, php8.5-fpm on macOS and Linux or php8.5-cgi on Windows, postgres, …), or of what Flock runs for a site or proxy by its name (its FrankenPHP, dev server or command). Without a name, lists the logs |
 | `flock update` | Update Flock, CLI and daemon included: the app installs the new version (on Linux, apt or dnf) |
 | `flock version` | Print the Flock version |
+
+In scripts, `flock install` and `flock uninstall` exit with `0` when they're done, `1` when a step failed and `4` when the administrator password or permission prompt was declined, so a cancelled prompt can be told from a failure without reading the output.
 
 ## Sites
 
@@ -26,12 +30,15 @@ This page lists the `flock` commands. The other pages show where to find each ac
 | --- | --- |
 | `flock park [dir]` | Serve every subdirectory of `dir` as `<subdir>.test` |
 | `flock unpark [dir]` | Stop serving a parked directory (alias: `forget`) |
-| `flock link [name] [--php 8.4] [--secure]` | Serve the current directory as `<name>.test` |
+| `flock link [name] [--php 8.4] [--secure] [--domain <domain>]` | Serve the current directory as `<name>.test`, or as `--domain` |
 | `flock unlink [name]` | Remove a linked site |
 | `flock sites` | List linked and parked sites, and proxies |
-| `flock proxy <name> <port\|host:port\|url> [--secure]` | Proxy `<name>.test` to a local service, e.g. a Node.js dev server |
+| `flock type <php\|node\|rust\|go> [site]` | Serve a site as a PHP site, or as a Node.js, Rust or Go app, whose dev server Flock runs |
+| `flock proxy <name> <port\|host:port\|url> [--secure] [--command <cmd>] [--dir <dir>] [--stop-command <cmd>]` | Proxy `<name>.test` to a local service, e.g. a dashboard or a Docker container; with `--command`, Flock can start and stop its server |
 | `flock unproxy <name>` | Stop serving a proxy |
 | `flock proxies` | List proxies |
+| `flock proxy start <name>` | Start a proxy's server with its command |
+| `flock proxy stop <name>` | Stop the server Flock started for a proxy |
 | `flock secure [name]` | Serve a site or proxy over HTTPS with a trusted certificate |
 | `flock unsecure [name]` | Serve a site or proxy over plain HTTP |
 | `flock domain add <domain> [site]` | Add a subdomain or alias to a site (`flock domains` works too) |
@@ -56,6 +63,10 @@ This page lists the `flock` commands. The other pages show where to find each ac
 | `flock node install <version>` | Install the newest release of a Node.js major, e.g. `22` |
 | `flock node list` | List installed Node.js versions |
 | `flock node default <major>` | Set the default Node.js version |
+| `flock rust install` | Install Rust and the Laravel CLI, or update them to the newest release (Flock installs both by itself: the Laravel CLI with Flock, Rust when a Rust app first needs it) |
+| `flock rust list` | Show the Rust and Laravel CLI the commands run |
+| `flock go install` | Install Go and the Laravel CLI, or update them to the newest release (Flock installs both by itself: the Laravel CLI with Flock, Go when a Go app first needs it) |
+| `flock go list` | Show the Go and Laravel CLI the commands run |
 | `flock isolate <php\|node> <version> [--site <site>]` | Use a version for this site, on this machine only |
 | `flock unisolate <php\|node> [--site <site>]` | Remove an isolation |
 | `flock isolated` | List every site's versions and where they come from |
@@ -70,6 +81,10 @@ This page lists the `flock` commands. The other pages show where to find each ac
 | `flock frankenphp list` | List FrankenPHP builds, installed and available |
 | `flock frankenphp install <php-version>` | Install or update FrankenPHP for a PHP version (`--from <dir\|archive>` for a local package) |
 | `flock frankenphp uninstall <php-version>` | Remove FrankenPHP for a PHP version |
+| `flock reverb [site]` | Show a site's [Reverb](php.md#laravel-reverb) server and the `.env` lines its app needs |
+| `flock reverb on [site]` | Run a Laravel app's Reverb server, reached at `wss://<site>.test/app` |
+| `flock reverb off [site]` | Stop a site's Reverb server |
+| `flock reverb restart [site]` | Restart a site's Reverb server, e.g. to load changed code |
 
 ## Services
 

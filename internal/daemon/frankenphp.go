@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"runtime"
 	"strings"
+	"time"
 
 	"flock/internal/api"
 	"flock/internal/binaries"
@@ -75,7 +76,8 @@ func (d *daemon) frankenPHPSite(cfg *config.Config, site config.Site, minor, doc
 }
 
 // RestartSite implements api.Backend: it restarts a FrankenPHP site's process, e.g. so Octane's
-// workers load changed code.
+// workers load changed code, or a Node.js site's dev server (starting it when it doesn't run).
+// A site's Reverb server has RestartReverb.
 func (d *daemon) RestartSite(name string) error {
 	d.mu.Lock()
 	cfg := d.cfg
@@ -87,12 +89,20 @@ func (d *daemon) RestartSite(name string) error {
 	if !ok {
 		return fmt.Errorf("no site named %s", name)
 	}
-	if !site.FrankenPHP() {
+	node := site.DevServer()
+	if !site.FrankenPHP() && !node {
 		return fmt.Errorf("%s doesn't run on FrankenPHP", name)
 	}
 	d.mu.Lock()
 	d.restarts[name]++
 	d.mu.Unlock()
+	if node {
+		d.dev.mu.Lock()
+		d.dev.wake(name)
+		// The build page counts from this start, not from when the site first woke.
+		d.dev.started[name] = time.Now()
+		d.dev.mu.Unlock()
+	}
 	return d.reload()
 }
 

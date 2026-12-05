@@ -231,6 +231,95 @@ private func decode<T: Decodable>(_ type: T.Type, _ json: String) throws -> T {
     #expect(!legacy.supportsFrankenPHP && shop.supportsFrankenPHP)
 }
 
+@Test func decodesASitesReverb() throws {
+    let status = try decode(Status.self, """
+    {"version":"dev","pid":1,"started_at":"2026-10-13T14:10:01Z",
+     "sites":[{"name":"chat","domain":"chat.test","path":"/code/chat","php":"8.4","secured":true,"reverb_available":true,
+               "reverb":{"state":"running","port":23000,"env":["REVERB_HOST=chat.test","REVERB_PORT=443","REVERB_SCHEME=https"],"log":"reverb-chat"}},
+              {"name":"feed","domain":"feed.test","path":"/code/feed","php":"8.4","reverb_available":true,
+               "reverb":{"state":"failed","port":23001,"problem":"reverb:start exited: missing REVERB_APP_KEY","log":"reverb-feed"}},
+              {"name":"shop","domain":"shop.test","path":"/code/shop","php":"8.4","reverb_available":true},
+              {"name":"legacy","domain":"legacy.test","path":"/code/legacy","php":"8.1"}]}
+    """)
+
+    let chat = status.sites[0]
+    #expect(chat.reverbAvailable)
+    let reverb = try #require(chat.reverb)
+    #expect(reverb.state == .running && reverb.port == 23000 && reverb.log == "reverb-chat" && reverb.problem.isEmpty)
+    #expect(reverb.env == ["REVERB_HOST=chat.test", "REVERB_PORT=443", "REVERB_SCHEME=https"])
+
+    let feed = try #require(status.sites[1].reverb)
+    #expect(feed.state == .failed && feed.problem.contains("REVERB_APP_KEY") && feed.env.isEmpty)
+
+    // Installed but turned off, and a daemon from before Reverb.
+    #expect(status.sites[2].reverbAvailable && status.sites[2].reverb == nil)
+    #expect(!status.sites[3].reverbAvailable && status.sites[3].reverb == nil)
+
+    let odd = try decode(Status.SiteReverb.self, #"{"state":"something-new"}"#)
+    #expect(odd.state == .unknown && odd.port == 0 && odd.log.isEmpty)
+}
+
+@Test func decodesANodeSiteAndItsDevServer() throws {
+    let status = try decode(Status.self, """
+    {"version":"dev","pid":1,"started_at":"2026-10-13T14:10:01Z",
+     "sites":[{"name":"web","domain":"web.test","path":"/code/web","node":"22","type":"node",
+               "dev_server":{"state":"running","port":22417,"command":"npm run dev -- --port 22417","log":"node-web"}},
+              {"name":"next","domain":"next.test","path":"/code/next","type":"node",
+               "dev_server":{"state":"failed","port":22001,"command":"npm run dev -- --port 22001","problem":"node_modules is missing: run npm install in the project","log":"node-next"}},
+              {"name":"shop","domain":"shop.test","path":"/code/shop","php":"8.4","type":"php"},
+              {"name":"legacy","domain":"legacy.test","path":"/code/legacy","php":"8.1"}]}
+    """)
+
+    let web = status.sites[0]
+    #expect(web.type == .node && web.hasDevServer)
+    let server = try #require(web.devServer)
+    #expect(server.state == .running && server.port == 22417 && server.log == "node-web" && server.problem == nil)
+    #expect(server.command == "npm run dev -- --port 22417")
+
+    #expect(status.sites[1].devServer?.state == .failed && status.sites[1].devServer?.problem?.contains("npm install") == true)
+
+    // A PHP site, and one from a daemon before types: PHP, without a dev server.
+    #expect(status.sites[2].type == .php && status.sites[2].devServer == nil)
+    #expect(status.sites[3].type == .php && !status.sites[3].hasDevServer)
+}
+
+@Test func decodesTheSiteTypesTheDaemonLists() throws {
+    let status = try decode(Status.self, """
+    {"version":"dev","pid":1,"started_at":"2026-10-13T14:10:01Z",
+     "site_types":[{"key":"php","name":"PHP","dev_server":false},{"key":"node","name":"Node.js","dev_server":true},
+                   {"key":"python","name":"Python","dev_server":true}],
+     "sites":[{"name":"api","domain":"api.test","path":"/code/api","type":"python","type_name":"Python",
+               "dev_server":{"state":"starting","port":22007,"command":"laravel dev","log":"python-api","builds":true}}]}
+    """)
+
+    // A type the app has never heard of is shown as the daemon names it.
+    #expect(status.siteTypes.map(\.name) == ["PHP", "Node.js", "Python"] && status.siteTypes[2].devServer)
+    let api = status.sites[0]
+    #expect(api.type.rawValue == "python" && api.typeName == "Python" && api.hasDevServer)
+    #expect(api.devServer?.state == .starting && api.devServer?.builds == true)
+}
+
+@Test func decodesAProxysCommand() throws {
+    let status = try decode(Status.self, """
+    {"version":"dev","pid":1,"started_at":"2026-10-13T14:10:01Z",
+     "proxies":[{"name":"admin","domain":"admin.test","upstream":"http://127.0.0.1:8000","secured":false,"running":true,
+                 "command":{"command":"python manage.py runserver 8000","dir":"/code/admin","state":"running","log":"proxy-admin"}},
+                {"name":"s3","domain":"s3.test","upstream":"http://127.0.0.1:9000","secured":false,"running":false,
+                 "command":{"command":"docker compose up -d","dir":"/code/s3","stop_command":"docker compose stop","state":"failed",
+                            "problem":"`docker compose up -d` failed: exit status 1 — see its output","log":"proxy-s3"}},
+                {"name":"plain","domain":"plain.test","upstream":"http://127.0.0.1:3000","secured":false,"running":false}]}
+    """)
+
+    let admin = try #require(status.proxies[0].command)
+    #expect(admin.command == "python manage.py runserver 8000" && admin.dir == "/code/admin")
+    #expect(admin.state == .running && admin.stopCommand == nil && admin.log == "proxy-admin")
+
+    let s3 = try #require(status.proxies[1].command)
+    #expect(s3.stopCommand == "docker compose stop" && s3.state == .failed && s3.problem?.contains("failed") == true)
+
+    #expect(status.proxies[2].command == nil)
+}
+
 @Test func tellsWhichPHPVersionsFrankenPHPSupports() {
     #expect(Status.Site.frankenPHPSupports("8.2") && Status.Site.frankenPHPSupports("8.4.14") && Status.Site.frankenPHPSupports("9.0"))
     #expect(!Status.Site.frankenPHPSupports("8.1") && !Status.Site.frankenPHPSupports("7.4"))

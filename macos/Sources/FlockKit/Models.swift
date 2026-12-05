@@ -30,7 +30,9 @@ public struct Status: Decodable, Sendable, Equatable {
     /// Installed PHP versions whose build has no agent extension: they only capture dumps.
     public var captureUnsupported: [String]
     public var sites: [Site]
-    /// Names served by a server of their own, e.g. a Node.js dev server (`flock proxy`).
+    /// The types a site can be, in the order they are offered.
+    public var siteTypes: [SiteTypeInfo]
+    /// Names served by a server of their own, e.g. a dashboard or an object store (`flock proxy`).
     public var proxies: [Proxy]
     public var processes: [Process]
     public var warnings: [String]
@@ -72,7 +74,7 @@ public struct Status: Decodable, Sendable, Equatable {
         }
     }
 
-    /// A name served by a server of its own rather than by PHP, e.g. a Node.js dev server: every
+    /// A name served by a server of its own rather than by a site, e.g. a dashboard or an object store: every
     /// request, WebSocket upgrades included, passes to `upstream` with its Host header.
     public struct Proxy: Decodable, Sendable, Equatable, Identifiable {
         public var name: String
@@ -87,8 +89,113 @@ public struct Status: Decodable, Sendable, Equatable {
         /// "Node.js 22.23.4" for one of Flock's Node.js versions.
         public var running: Bool
         public var server: String?
+        /// The command Flock starts and stops the server with, when the proxy has one.
+        public var command: ProxyCommand?
 
         public var id: String { name }
+    }
+
+    /// The command that starts a proxy's server, and how that went.
+    public struct ProxyCommand: Decodable, Sendable, Equatable {
+        public var command: String
+        /// The folder it runs in.
+        public var dir: String
+        /// Set when the command starts the server in the background (`docker compose up -d`).
+        public var stopCommand: String?
+        public var state: State
+        /// Why it failed, or why it's still starting.
+        public var problem: String?
+        /// The name of its service log: the commands' output.
+        public var log: String
+
+        public enum State: String, Decodable, Sendable {
+            case stopped, starting, running, stopping, failed
+
+            public init(from decoder: Decoder) throws {
+                self = State(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .stopped
+            }
+        }
+    }
+
+    /// The key of a site's type, as the API names it: "php", "node", "rust", "go". The daemon says
+    /// which types there are (see `Status.siteTypes`); a site without one is a PHP site.
+    public struct SiteType: RawRepresentable, Decodable, Sendable, Hashable {
+        public var rawValue: String
+        public init(rawValue: String) { self.rawValue = rawValue }
+
+        public static let php = SiteType(rawValue: "php")
+        /// A Node.js app, which has a Node.js version to show.
+        public static let node = SiteType(rawValue: "node")
+
+        public init(from decoder: Decoder) throws {
+            let key = try decoder.singleValueContainer().decode(String.self)
+            self = key.isEmpty ? .php : SiteType(rawValue: key)
+        }
+    }
+
+    /// A type a site can be, as the daemon lists them.
+    public struct SiteTypeInfo: Decodable, Sendable, Equatable, Identifiable {
+        public var key: SiteType
+        /// How it is shown: "Node.js".
+        public var name: String
+        /// A site of the type is served by a dev server Flock runs.
+        public var devServer: Bool
+
+        public var id: SiteType { key }
+
+        public init(key: SiteType, name: String, devServer: Bool) {
+            self.key = key
+            self.name = name
+            self.devServer = devServer
+        }
+
+        public init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            key = try c.decode(SiteType.self, forKey: .key)
+            name = try c.decodeIfPresent(String.self, forKey: .name) ?? key.rawValue
+            devServer = try c.decodeIfPresent(Bool.self, forKey: .devServer) ?? false
+        }
+
+        enum CodingKeys: String, CodingKey { case key, name, devServer }
+    }
+
+    /// A Node.js, Rust or Go site's dev server, which Flock starts on the site's first request.
+    public struct SiteDevServer: Decodable, Sendable, Equatable {
+        public var state: State
+        public var port: Int
+        public var command: String
+        /// Why it failed or can't start.
+        public var problem: String?
+        /// The name of its service log: its output.
+        public var log: String
+        /// Flock compiles the app before its dev server runs, rather than running the project's dev script.
+        public var builds: Bool
+
+        public enum State: String, Decodable, Sendable {
+            /// Not running until the next request.
+            case sleeping
+            /// Runs, but doesn't answer yet.
+            case starting
+            case running
+            /// Exited; Flock starts it again after a while.
+            case failed
+
+            public init(from decoder: Decoder) throws {
+                self = State(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .sleeping
+            }
+        }
+
+        enum CodingKeys: String, CodingKey { case state, port, command, problem, log, builds }
+
+        public init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            state = try c.decodeIfPresent(State.self, forKey: .state) ?? .sleeping
+            port = try c.decodeIfPresent(Int.self, forKey: .port) ?? 0
+            command = try c.decodeIfPresent(String.self, forKey: .command) ?? ""
+            problem = try c.decodeIfPresent(String.self, forKey: .problem).flatMap { $0.isEmpty ? nil : $0 }
+            log = try c.decodeIfPresent(String.self, forKey: .log) ?? ""
+            builds = try c.decodeIfPresent(Bool.self, forKey: .builds) ?? false
+        }
     }
 
     /// One of a site's extra domains: a subdomain ("tenant1") or an alias ("my-app-2.test").
@@ -149,6 +256,10 @@ public struct Status: Decodable, Sendable, Equatable {
         public var octaneAvailable: Bool
         /// The site's FrankenPHP process, when `server` is FrankenPHP. Until it runs, PHP-FPM serves the site.
         public var frankenPHP: SiteFrankenPHP?
+        /// The project has Laravel Reverb installed, so Flock can run its WebSocket server.
+        public var reverbAvailable: Bool
+        /// The site's Reverb server, while Reverb is turned on for it.
+        public var reverb: SiteReverb?
         /// Whether the project uses Laravel Boost and has Flock's guideline.
         public var boost: Boost
         /// The site's tunnel (`flock share`), while there is one.
@@ -159,8 +270,16 @@ public struct Status: Decodable, Sendable, Equatable {
         public var branch: String
         /// How Flock set the worktree up; nil when it hasn't.
         public var worktree: WorktreeSetup?
+        /// The site's type, and how it is shown ("Node.js"). A site whose type has a dev server (a
+        /// Node.js, Rust or Go app) has `devServer` instead of the PHP settings.
+        public var type: SiteType
+        public var typeName: String
+        public var devServer: SiteDevServer?
 
         public var id: String { name }
+
+        /// An app served by its dev server, rather than by PHP.
+        public var hasDevServer: Bool { devServer != nil }
 
         /// The site is reachable at a public share URL right now.
         public var shared: Bool { share?.state == .running }
@@ -198,7 +317,8 @@ public struct Status: Decodable, Sendable, Equatable {
         enum CodingKeys: String, CodingKey {
             case name, domain, path, php, phpSource, phpPinned, phpFile, node, nodeSource, nodePinned, nodeFile, nodeShadowed
             case secured, parked, url, problem, notice, root, rootSource, rootPinned, rootFile, rootState, rootSuggestions
-            case domains, debugging, server, worker, octaneAvailable, boost, share, parent, branch, worktree
+            case domains, debugging, server, worker, octaneAvailable, reverbAvailable, reverb, boost, share, parent, branch, worktree
+            case type, typeName, devServer
             case frankenPHP = "frankenphp"
         }
 
@@ -233,11 +353,17 @@ public struct Status: Decodable, Sendable, Equatable {
             worker = try c.decodeIfPresent(Worker.self, forKey: .worker) ?? .classic
             octaneAvailable = try c.decodeIfPresent(Bool.self, forKey: .octaneAvailable) ?? false
             frankenPHP = try c.decodeIfPresent(SiteFrankenPHP.self, forKey: .frankenPHP)
+            reverbAvailable = try c.decodeIfPresent(Bool.self, forKey: .reverbAvailable) ?? false
+            reverb = try c.decodeIfPresent(SiteReverb.self, forKey: .reverb)
             boost = try c.decodeIfPresent(Boost.self, forKey: .boost) ?? .none
             share = try c.decodeIfPresent(ShareStatus.self, forKey: .share)
             parent = try c.decodeIfPresent(String.self, forKey: .parent).flatMap { $0.isEmpty ? nil : $0 }
             branch = try c.decodeIfPresent(String.self, forKey: .branch) ?? ""
             worktree = try c.decodeIfPresent(WorktreeSetup.self, forKey: .worktree)
+            let type = try c.decodeIfPresent(SiteType.self, forKey: .type) ?? .php
+            self.type = type
+            typeName = try c.decodeIfPresent(String.self, forKey: .typeName) ?? type.rawValue
+            devServer = try c.decodeIfPresent(SiteDevServer.self, forKey: .devServer)
         }
     }
 
@@ -336,6 +462,42 @@ public struct Status: Decodable, Sendable, Equatable {
             port = try c.decodeIfPresent(Int.self, forKey: .port) ?? 0
             let raw = try c.decodeIfPresent(Double.self, forKey: .progress) ?? -1
             progress = raw < 0 ? nil : min(raw, 1)
+            problem = try c.decodeIfPresent(String.self, forKey: .problem) ?? ""
+            log = try c.decodeIfPresent(String.self, forKey: .log) ?? ""
+        }
+    }
+
+    /// A site's Laravel Reverb server (php artisan reverb:start), reached at /app on the site's domain.
+    public struct SiteReverb: Decodable, Sendable, Equatable {
+        public var state: State
+        public var port: Int
+        /// The lines the app's .env needs, e.g. "REVERB_HOST=app.test".
+        public var env: [String]
+        /// Why it doesn't run (failed, unavailable).
+        public var problem: String
+        /// The name of its service log.
+        public var log: String
+
+        public enum State: String, Decodable, Sendable {
+            case running
+            /// See `problem`.
+            case failed
+            /// It can't run for the site; see `problem`.
+            case unavailable
+            case unknown
+
+            public init(from decoder: Decoder) throws {
+                self = State(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .unknown
+            }
+        }
+
+        enum CodingKeys: String, CodingKey { case state, port, env, problem, log }
+
+        public init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            state = try c.decodeIfPresent(State.self, forKey: .state) ?? .unknown
+            port = try c.decodeIfPresent(Int.self, forKey: .port) ?? 0
+            env = try c.decodeIfPresent([String].self, forKey: .env) ?? []
             problem = try c.decodeIfPresent(String.self, forKey: .problem) ?? ""
             log = try c.decodeIfPresent(String.self, forKey: .log) ?? ""
         }
@@ -451,7 +613,7 @@ public struct Status: Decodable, Sendable, Equatable {
     enum CodingKeys: String, CodingKey {
         case version, pid, startedAt, dns, httpPort, httpsPort, mail, postgres, extras
         case xdebug, xdebugBreakpoints, dumps, captureOff, dumpsInPage, mailCount, dumpCount, eventCount, captureUnsupported
-        case sites, proxies, processes, warnings, channel, defaults
+        case sites, siteTypes, proxies, processes, warnings, channel, defaults
     }
 
     // Go omits empty slices (`omitempty`) or sends null; treat both as empty.
@@ -476,6 +638,7 @@ public struct Status: Decodable, Sendable, Equatable {
         eventCount = try c.decodeIfPresent(Int.self, forKey: .eventCount) ?? 0
         captureUnsupported = try c.decodeIfPresent([String].self, forKey: .captureUnsupported) ?? []
         sites = try c.decodeIfPresent([Site].self, forKey: .sites) ?? []
+        siteTypes = try c.decodeIfPresent([SiteTypeInfo].self, forKey: .siteTypes) ?? []
         proxies = try c.decodeIfPresent([Proxy].self, forKey: .proxies) ?? []
         processes = try c.decodeIfPresent([Process].self, forKey: .processes) ?? []
         warnings = try c.decodeIfPresent([String].self, forKey: .warnings) ?? []
@@ -633,11 +796,11 @@ public struct Event: Decodable, Sendable, Equatable, Identifiable, Hashable {
         /// "Queries", "Logs", ... for menus and settings.
         public var title: String {
             switch self {
-            case .query: "Queries"
-            case .log: "Logs"
-            case .view: "Views"
-            case .job: "Jobs"
-            case .request: "Requests"
+            case .query: String(localized: "dumps.event_kind.queries")
+            case .log: String(localized: "dumps.event_kind.logs")
+            case .view: String(localized: "dumps.event_kind.views")
+            case .job: String(localized: "dumps.event_kind.jobs")
+            case .request: String(localized: "dumps.event_kind.requests")
             }
         }
     }

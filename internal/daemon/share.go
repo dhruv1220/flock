@@ -13,6 +13,7 @@ import (
 	"flock/internal/node"
 	"flock/internal/project"
 	"flock/internal/share"
+	"flock/internal/sitetype"
 )
 
 // Shares implements api.Backend.
@@ -36,8 +37,21 @@ func (d *daemon) StartShare(name string, allow []string, debug bool) error {
 			return fmt.Errorf("%s isn't served: %s", name, s.Problem)
 		}
 	}
-	req := share.Request{Site: name, Allow: allow, Debug: debug}
-	if !debug && share.ConfigCached(site.Path) {
+	plan := sitetype.Of(site.Kind()).Share()
+	if site.DevServer() {
+		// Visitors reach the dev server: it runs while the share does (see sleepDevSites).
+		if waking, done := d.wakeDev(name); done != nil {
+			done()
+		} else if waking.State == api.DevFailed {
+			return fmt.Errorf("%s's dev server can't run: %s", name, waking.Problem)
+		}
+	}
+	req := share.Request{Site: name, Allow: allow, Debug: debug, Warning: plan.Warning}
+	if plan.Target == sitetype.ShareDevServer {
+		return d.shares.Start(req)
+	}
+	// Visitors reach the app itself, never Vite's dev server: they get the build (see web.Share).
+	if !debug && plan.ConfigCache && share.ConfigCached(site.Path) {
 		req.Warning = "The app's config is cached, so visitors get its own debug setting (APP_DEBUG). Run `php artisan config:clear` and share again to turn debug mode off for them."
 	}
 	if share.UsesVite(site.Path) {

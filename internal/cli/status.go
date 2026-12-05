@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"runtime"
@@ -13,6 +14,7 @@ import (
 	"flock/internal/api"
 	"flock/internal/project"
 	"flock/internal/share"
+	"flock/internal/sitetype"
 )
 
 func newStatusCommand() *cobra.Command {
@@ -26,6 +28,9 @@ func newStatusCommand() *cobra.Command {
 			}
 
 			st, err := s.client().Status(cmd.Context())
+			if errors.Is(err, api.ErrDaemonNotRunning) && isStopped(s.root) {
+				return errors.New("Flock is stopped — start it with `flock start`")
+			}
 			if err != nil {
 				return err
 			}
@@ -119,14 +124,20 @@ func newSitesCommand() *cobra.Command {
 					if site.Problem != "" {
 						url = "⚠ " + site.Problem
 					}
-					version := site.PHP
+					version, root := site.PHP, rootColumn(docRootOf(site))
 					if site.Server == "frankenphp" {
 						version += " FrankenPHP"
 						if site.Worker == "octane" {
 							version += " (Octane)"
 						}
 					}
-					fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", site.Name, version, url, rootColumn(docRootOf(site)), site.Path)
+					if site.Reverb != nil {
+						version += " + Reverb"
+					}
+					if dev, ok := sitetype.Dev(site.Type); ok {
+						version, root = devVersion(dev, site.Node), "-"
+					}
+					fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", site.Name, version, url, root, site.Path)
 				}
 				printProxyRows(w, proxyRows(&st, s.cfg))
 				return w.Flush()
@@ -138,7 +149,11 @@ func newSitesCommand() *cobra.Command {
 				if site.Secured {
 					scheme = "https"
 				}
-				fmt.Fprintf(w, "%s\t%s\t%s://%s\t%s\t%s\n", site.Name, s.cfg.PHPFor(site), scheme, s.cfg.Domain(site), rootColumn(project.RootFor(&site)), site.Path)
+				version, root := s.cfg.PHPFor(site), rootColumn(project.RootFor(&site))
+				if dev, ok := sitetype.Dev(site.Kind()); ok {
+					version, root = devVersion(dev, s.cfg.NodeFor(site)), "-"
+				}
+				fmt.Fprintf(w, "%s\t%s\t%s://%s\t%s\t%s\n", site.Name, version, scheme, s.cfg.Domain(site), root, site.Path)
 			}
 			printProxyRows(w, proxyRows(nil, s.cfg))
 			return w.Flush()
@@ -193,4 +208,13 @@ func defaultInstallLine(name string, in api.DefaultInstall) string {
 		return fmt.Sprintf("%s is installed as the default once Flock can download it", version)
 	}
 	return ""
+}
+
+// devVersion is the version column of a site with a dev server: its type, and for a Node.js app
+// the Node.js version it uses (node).
+func devVersion(dev sitetype.DevServer, node string) string {
+	if dev.Key() == sitetype.Node {
+		return dev.Name() + " " + node
+	}
+	return dev.Name()
 }

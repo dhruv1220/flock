@@ -44,6 +44,8 @@ public sealed class Status
     public int DumpCount { get; init; }
     public int EventCount { get; init; }
     public List<Site> Sites { get; init; } = [];
+    /// <summary>The types a site can be, in the order they are offered.</summary>
+    public List<SiteTypeInfo> SiteTypes { get; init; } = [];
     /// <summary>Names served by a server of their own, e.g. a Node.js dev server (`flock proxy`); empty from older daemons.</summary>
     public List<Proxy> Proxies { get; init; } = [];
     public List<Process> Processes { get; init; } = [];
@@ -161,6 +163,8 @@ public sealed class Status
         /// <summary>Something answers at the upstream; Server names it when it runs on this machine, e.g. "Node.js 22.23.4".</summary>
         public bool Running { get; init; }
         public string? Server { get; init; }
+        /// <summary>The command Flock starts the server with, when the proxy has one.</summary>
+        public ProxyCommand? Command { get; init; }
 
         /// <summary>The upstream without the http:// Flock adds: 127.0.0.1:3000.</summary>
         [JsonIgnore]
@@ -168,7 +172,109 @@ public sealed class Status
 
         /// <summary>What answers at the upstream: the server's name, "Running" or "Not running".</summary>
         [JsonIgnore]
-        public string ServerLabel => Running ? Server is { Length: > 0 } server ? server : "Running" : "Not running";
+        public string ServerLabel => Running ? Server is { Length: > 0 } server ? server : Strings.Sites_Proxy_Running : Strings.Sites_Proxy_NotRunning;
+    }
+
+    /// <summary>The command that starts a proxy's server, and how that went.</summary>
+    public sealed class ProxyCommand
+    {
+        public string Command { get; init; } = "";
+        /// <summary>The folder it runs in.</summary>
+        public string Dir { get; init; } = "";
+        /// <summary>Set when the command starts the server in the background: the command that stops it.</summary>
+        public string StopCommand { get; init; } = "";
+        /// <summary>One of ProxyState.</summary>
+        public string State { get; init; } = ProxyState.Stopped;
+        /// <summary>Why it failed, or why it's still starting.</summary>
+        public string Problem { get; init; } = "";
+        /// <summary>Name for /v1/logs/services/{name}: the commands' output.</summary>
+        public string Log { get; init; } = "";
+
+        [JsonIgnore]
+        public bool CanStart => State is ProxyState.Stopped or ProxyState.Failed;
+
+        [JsonIgnore]
+        public bool CanStop => State is ProxyState.Starting or ProxyState.Running;
+
+        [JsonIgnore]
+        public string StateLabel => State switch
+        {
+            ProxyState.Starting => Strings.Sites_Server_Starting,
+            ProxyState.Running => Strings.Sites_Proxy_Running,
+            ProxyState.Stopping => Strings.Sites_Server_Stopping,
+            ProxyState.Failed => Problem.Length > 0 ? Localization.Format(Strings.Sites_Server_FailedBecause, Problem) : Strings.Sites_Server_Failed,
+            _ => Strings.Sites_Server_Stopped,
+        };
+    }
+
+    /// <summary>Values of ProxyCommand.State.</summary>
+    public static class ProxyState
+    {
+        public const string Stopped = "stopped";
+        public const string Starting = "starting";
+        public const string Running = "running";
+        public const string Stopping = "stopping";
+        public const string Failed = "failed";
+    }
+
+    /// <summary>The dev server of a Node.js, Rust or Go site, which Flock starts on the site's first request.</summary>
+    public sealed class SiteDevServer
+    {
+        /// <summary>Flock compiles the app before its dev server runs, rather than running the project's dev script.</summary>
+        public bool Builds { get; init; }
+        /// <summary>One of DevServerState.</summary>
+        public string State { get; init; } = DevServerState.Sleeping;
+        public int Port { get; init; }
+        public string Command { get; init; } = "";
+        public string Problem { get; init; } = "";
+        /// <summary>Name for /v1/logs/services/{name}: its output.</summary>
+        public string Log { get; init; } = "";
+
+        [JsonIgnore]
+        public bool CanStart => State is DevServerState.Sleeping or DevServerState.Failed;
+
+        [JsonIgnore]
+        public bool CanStop => State is DevServerState.Starting or DevServerState.Running;
+
+        [JsonIgnore]
+        public bool CanRestart => State == DevServerState.Running;
+
+        [JsonIgnore]
+        public string StateLabel => State switch
+        {
+            DevServerState.Starting => Strings.Sites_Server_Starting,
+            DevServerState.Running => Localization.Format(Strings.Sites_Server_RunningOnPort, Port),
+            DevServerState.Failed => Problem.Length > 0 ? Localization.Format(Strings.Sites_Server_StoppedBecause, Problem) : Strings.Sites_Server_Stopped,
+            _ => Strings.Sites_Server_Sleeping,
+        };
+    }
+
+    /// <summary>Values of SiteDevServer.State.</summary>
+    public static class DevServerState
+    {
+        public const string Sleeping = "sleeping";
+        public const string Starting = "starting";
+        public const string Running = "running";
+        public const string Failed = "failed";
+    }
+
+    /// <summary>The values of Site.Type the app treats in a way of its own; the daemon lists them all (Status.SiteTypes).</summary>
+    public static class SiteType
+    {
+        public const string Php = "php";
+        /// <summary>A Node.js app, which has a Node.js version to show.</summary>
+        public const string Node = "node";
+    }
+
+    /// <summary>A type a site can be, as the daemon lists them.</summary>
+    public sealed class SiteTypeInfo
+    {
+        /// <summary>What Site.Type and SiteChange.Type hold: "go".</summary>
+        public string Key { get; init; } = SiteType.Php;
+        /// <summary>How it is shown: "Go".</summary>
+        public string Name { get; init; } = "";
+        /// <summary>A site of the type is served by a dev server Flock runs.</summary>
+        public bool DevServer { get; init; }
     }
 
     /// <summary>One of a site's extra domains: a subdomain ("tenant1") or an alias ("my-app-2.test").</summary>
@@ -232,6 +338,20 @@ public sealed class Status
         /// <summary>The site's FrankenPHP process, when Server is FrankenPHP.</summary>
         [JsonPropertyName("frankenphp")]
         public SiteFrankenPhp? FrankenPhp { get; init; }
+        /// <summary>The project has Laravel Reverb installed, so Flock can run it.</summary>
+        public bool ReverbAvailable { get; init; }
+        /// <summary>The site's Reverb server, while it is turned on.</summary>
+        public SiteReverb? Reverb { get; init; }
+        /// <summary>The key of the site's type: SiteType.Php (also when an older daemon leaves it out), or another of Status.SiteTypes.</summary>
+        public string Type { get; init; } = SiteType.Php;
+        /// <summary>How the type is shown: "Node.js".</summary>
+        public string TypeName { get; init; } = "";
+        /// <summary>The dev server of a site whose type has one (a Node.js, Rust or Go app).</summary>
+        public SiteDevServer? DevServer { get; init; }
+
+        /// <summary>An app served by its dev server rather than by PHP.</summary>
+        [JsonIgnore]
+        public bool HasDevServer => DevServer is not null;
         /// <summary>Whether the project uses Laravel Boost and has Flock's guideline: "" (no Boost) or one of BoostState.</summary>
         public string Boost { get; init; } = "";
         /// <summary>The site's tunnel (`flock share`), while there is one.</summary>
@@ -348,6 +468,34 @@ public sealed class Status
 
         [JsonIgnore]
         public bool HasProgress => Progress is >= 0 and <= 1;
+    }
+
+    /// <summary>
+    /// A site's Laravel Reverb server (php artisan reverb:start), which browsers reach at
+    /// wss://&lt;domain&gt;/app. Problem says why it isn't running.
+    /// </summary>
+    public sealed class SiteReverb
+    {
+        /// <summary>One of ReverbState; "" when unknown.</summary>
+        public string State { get; init; } = "";
+        public int Port { get; init; }
+        /// <summary>What the app's .env needs, e.g. "REVERB_HOST=app.test".</summary>
+        public List<string> Env { get; init; } = [];
+        public string Problem { get; init; } = "";
+        /// <summary>Name for /v1/logs/services/{name}: its output.</summary>
+        public string Log { get; init; } = "";
+
+        [JsonIgnore]
+        public bool IsRunning => State == ReverbState.Running;
+    }
+
+    /// <summary>Values of SiteReverb.State.</summary>
+    public static class ReverbState
+    {
+        public const string Running = "running";
+        public const string Failed = "failed";
+        /// <summary>It can't run, e.g. the project no longer has Reverb.</summary>
+        public const string Unavailable = "unavailable";
     }
 
     /// <summary>
@@ -633,11 +781,11 @@ public static class EventKind
 
     public static string Name(string kind) => kind switch
     {
-        Query => "Queries",
-        Log => "Logs",
-        View => "Views",
-        Job => "Jobs",
-        Request => "Requests",
+        Query => Strings.Dumps_EventKind_Queries,
+        Log => Strings.Dumps_EventKind_Logs,
+        View => Strings.Dumps_EventKind_Views,
+        Job => Strings.Dumps_EventKind_Jobs,
+        Request => Strings.Dumps_EventKind_Requests,
         _ => kind,
     };
 }

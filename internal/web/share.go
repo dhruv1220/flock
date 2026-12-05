@@ -7,6 +7,7 @@ import (
 	"mime"
 	"net/http"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -29,6 +30,62 @@ type Share struct {
 	FPM []string
 	// Debug turns the app's debug mode on for visitors (APP_DEBUG=true), whatever .env says.
 	Debug bool
+
+	// Proxy is set for a Node.js app's share: its dev server ("localhost:<port>"), which gets the
+	// site's own Host (Domain) and Origin (Origin, e.g. "https://app.test"), so the dev server's
+	// host checks take the tunnel's requests. Root, Public and FPM are unused then.
+	Proxy  string
+	Domain string
+	Origin string
+	// Node is the Node.js site's name: its visitors start its dev server like the site's own do
+	// (see Site.Dev), e.g. after it was stopped while the share ran.
+	Dev string
+	// A Laravel for Rust or for Go app's share has both Proxy (its server, which `laravel dev` runs) and
+	// Public: it is guarded like a PHP share (see shareBlock) rather than like a Node.js app's. The
+	// app's own server answers, and Vite's dev server is never reached. The server is one process
+	// for the developer and the visitors, so debug mode can't be switched off for a request as PHP's
+	// is: unless Debug is set, a failure's page (which shows the source in debug mode) is replaced
+	// (see maskWriter).
+}
+
+// devShareBlock serves a Node.js app's share from its dev server, with the same forwarded headers
+// as a PHP share's. flock_share blocks dotfiles but the dev servers' own folders (see
+// blockedNodeSharePath). A Rust or Go app's share (see Share.Public) is guarded as a PHP share is.
+func devShareBlock(s Share) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "\nhttp://:%d {\n\tbind 127.0.0.1\n\timport flock_site\n", s.Port)
+	b.WriteString("\theader {\n\t\tX-Robots-Tag \"noindex, nofollow\"\n\t\tReferrer-Policy same-origin\n\t}\n")
+	for _, h := range []string{"X-Forwarded-Port", "X-Forwarded-Prefix", "Forwarded", "X-Original-URL", "X-Rewrite-URL"} {
+		fmt.Fprintf(&b, "\trequest_header -%s\n", h)
+	}
+	switch {
+	case s.Public == "":
+		b.WriteString("\tflock_share * \"\"\n")
+	case s.Debug:
+		fmt.Fprintf(&b, "\tflock_share * %s\n", quote(s.Public))
+	default:
+		fmt.Fprintf(&b, "\tflock_share * %s %s\n", quote(s.Public), maskErrors)
+	}
+	if s.Dev != "" {
+		fmt.Fprintf(&b, "\tflock_wake %s\n", quote(s.Dev))
+	}
+	fmt.Fprintf(&b, "\treverse_proxy %s {\n", quote(s.Proxy))
+	for _, h := range [][2]string{
+		{"Host", s.Domain},
+		{"X-Forwarded-Proto", "https"},
+		{"X-Forwarded-Host", "{host}"},
+		{"X-Forwarded-For", "{http.request.header.CF-Connecting-IP}"},
+	} {
+		fmt.Fprintf(&b, "\t\theader_up %s %s\n", h[0], quote(h[1]))
+	}
+	// Only a request that has an Origin gets the site's (a WebSocket's, a form's).
+	fmt.Fprintf(&b, "\t\theader_up Origin %s %s\n", quote(".+"), quote(s.Origin))
+	if s.Public != "" {
+		// A compressed page can't be rewritten; encode compresses what the visitor gets.
+		b.WriteString("\t\theader_up Accept-Encoding identity\n")
+	}
+	b.WriteString("\t}\n}\n")
+	return b.String()
 }
 
 // shareBlock serves a share. Requests come from cloudflared on loopback, so:
@@ -41,6 +98,9 @@ type Share struct {
 //     server's tags for the build (see sharerewrite.go);
 //   - search engines are asked not to index it, and links out don't send the tunnel's URL along.
 func shareBlock(s Share) string {
+	if s.Proxy != "" {
+		return devShareBlock(s)
+	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "\nhttp://:%d {\n\tbind 127.0.0.1\n\timport flock_site\n", s.Port)
 	b.WriteString("\theader {\n\t\tX-Robots-Tag \"noindex, nofollow\"\n\t\tReferrer-Policy same-origin\n\t}\n")
@@ -92,9 +152,14 @@ func init() {
 	httpcaddyfile.RegisterDirectiveOrder("flock_share", httpcaddyfile.After, "encode")
 }
 
+// maskErrors is flock_share's option that replaces failures' pages (see maskWriter).
+const maskErrors = "mask_errors"
+
 // shareHandler guards a share and rewrites its pages' Vite tags.
 type shareHandler struct {
 	Public string `json:"public"`
+	// MaskErrors replaces every 5xx response's body (see maskWriter).
+	MaskErrors bool `json:"mask_errors,omitempty"`
 }
 
 func (shareHandler) CaddyModule() caddy.ModuleInfo {
@@ -120,26 +185,110 @@ func (s *shareHandler) UnmarshalCaddyfile(d *caddyfile.Dispenser) error {
 	}
 	s.Public = d.Val()
 	if d.NextArg() {
-		return d.ArgErr()
+		if d.Val() != maskErrors || d.NextArg() {
+			return d.ArgErr()
+		}
+		s.MaskErrors = true
 	}
 	return nil
 }
 
 func (s shareHandler) ServeHTTP(w http.ResponseWriter, r *http.Request, next caddyhttp.Handler) error {
+	if s.Public == "" {
+		// A Node.js app's share (see devShareBlock).
+		if blockedNodeSharePath(r.URL.Path) {
+			return caddyhttp.Error(http.StatusNotFound, nil)
+		}
+		return next.ServeHTTP(w, r)
+	}
 	if blockedSharePath(r.URL.Path) {
 		return caddyhttp.Error(http.StatusNotFound, nil)
 	}
-	if r.Method != http.MethodGet && r.Method != http.MethodHead {
-		return next.ServeHTTP(w, r)
+	finish := func() {}
+	if assets := loadViteAssets(s.Public); assets != nil && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
+		rw := &rewriteWriter{ResponseWriterWrapper: &caddyhttp.ResponseWriterWrapper{ResponseWriter: w}, assets: assets, head: r.Method == http.MethodHead}
+		w, finish = rw, rw.finish
 	}
-	assets := loadViteAssets(s.Public)
-	if assets == nil {
-		return next.ServeHTTP(w, r)
+	if s.MaskErrors {
+		w = &maskWriter{ResponseWriterWrapper: &caddyhttp.ResponseWriterWrapper{ResponseWriter: w}, head: r.Method == http.MethodHead}
 	}
-	rw := &rewriteWriter{ResponseWriterWrapper: &caddyhttp.ResponseWriterWrapper{ResponseWriter: w}, assets: assets, head: r.Method == http.MethodHead}
-	err := next.ServeHTTP(rw, r)
-	rw.finish()
+	err := next.ServeHTTP(w, r)
+	finish()
 	return err
+}
+
+// maskWriter replaces the body of a failure (any 5xx) with a plain "Server Error", as JSON when the
+// app answered in JSON. A Laravel for Rust or for Go app in debug mode answers a failure with the error, its
+// source and the request; a share's visitors get what the app shows with debug mode off. Other
+// responses pass through.
+type maskWriter struct {
+	*caddyhttp.ResponseWriterWrapper
+	head        bool
+	wroteHeader bool
+	masked      bool
+}
+
+const (
+	maskedPage = `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Server Error</title></head><body><h1>Server Error</h1></body></html>`
+	maskedJSON = `{"message":"Server Error"}`
+)
+
+func (w *maskWriter) WriteHeader(status int) {
+	if w.wroteHeader {
+		return
+	}
+	if informational(status) {
+		w.ResponseWriter.WriteHeader(status)
+		return
+	}
+	w.wroteHeader = true
+	if status < 500 {
+		w.ResponseWriter.WriteHeader(status)
+		return
+	}
+	w.masked = true
+	h := w.Header()
+	body, contentType := maskedPage, "text/html; charset=utf-8"
+	if mt, _, err := mime.ParseMediaType(h.Get("Content-Type")); err == nil && (mt == "application/json" || strings.HasSuffix(mt, "+json")) {
+		body, contentType = maskedJSON, "application/json"
+	}
+	for _, name := range []string{"Content-Encoding", "Content-Range", "ETag", "Last-Modified", "Trailer"} {
+		h.Del(name)
+	}
+	h.Set("Content-Type", contentType)
+	h.Set("Content-Length", strconv.Itoa(len(body)))
+	h.Set("Cache-Control", "no-store")
+	w.ResponseWriter.WriteHeader(status)
+	if !w.head {
+		_, _ = io.WriteString(w.ResponseWriter, body)
+	}
+}
+
+func (w *maskWriter) Write(p []byte) (int, error) {
+	if !w.wroteHeader {
+		w.WriteHeader(http.StatusOK)
+	}
+	if w.masked {
+		return len(p), nil
+	}
+	return w.ResponseWriter.Write(p)
+}
+
+// ReadFrom keeps io.Copy from writing past the mask.
+func (w *maskWriter) ReadFrom(r io.Reader) (int64, error) {
+	if !w.wroteHeader {
+		w.WriteHeader(http.StatusOK)
+	}
+	if w.masked {
+		return io.Copy(io.Discard, r)
+	}
+	return io.Copy(w.ResponseWriter, r)
+}
+
+func (w *maskWriter) Flush() {
+	if w.wroteHeader {
+		_ = http.NewResponseController(w.ResponseWriter).Flush()
+	}
 }
 
 // devTools are the first path segments of routes that show more than the app itself: other
@@ -187,6 +336,26 @@ func blockedSharePath(p string) bool {
 	return false
 }
 
+// nodeDotFolders are the folders starting with a dot that Node.js dev servers serve from: Vite's
+// pre-bundled dependencies (node_modules/.vite), SvelteKit's, Nuxt's and Astro's generated code.
+var nodeDotFolders = []string{".vite", ".svelte-kit", ".nuxt", ".astro", ".well-known"}
+
+// blockedNodeSharePath reports whether a Node.js app's share answers 404 for a request path: any
+// other segment starting with a dot (.env, .env.local, .git, .npmrc), backslashes and NUL. The dev
+// server is what serves the files, so the rest of blockedSharePath's Windows file name tricks don't
+// apply; its module paths have colons (/@id/virtual:..., /@fs/C:/...).
+func blockedNodeSharePath(p string) bool {
+	if strings.ContainsAny(p, "\\\x00") {
+		return true
+	}
+	for _, seg := range strings.Split(strings.ToLower(p), "/") {
+		if strings.HasPrefix(seg, ".") && !slices.Contains(nodeDotFolders, seg) {
+			return true
+		}
+	}
+	return false
+}
+
 // rewriteWriter passes a response through, except a page while the dev server runs: that goes
 // through viteAssets.rewriteHTML on its way out, streamed (not buffered) so streamed pages still
 // stream.
@@ -219,8 +388,18 @@ func rewrites(status int, h http.Header) bool {
 	return err == nil && mt == "text/html"
 }
 
+// informational reports whether a status is one a server sends before its response (103 Early
+// Hints, which reverse_proxy passes on): the response's own status and headers still follow.
+func informational(status int) bool {
+	return status >= 100 && status < 200 && status != http.StatusSwitchingProtocols
+}
+
 func (w *rewriteWriter) WriteHeader(status int) {
 	if w.wroteHeader {
+		return
+	}
+	if informational(status) {
+		w.ResponseWriter.WriteHeader(status)
 		return
 	}
 	w.wroteHeader = true
