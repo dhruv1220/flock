@@ -195,3 +195,32 @@ func TestAWorktreeWinsOverTheSameSubdomainOfItsSite(t *testing.T) {
 		t.Error("adding a worktree's domain as a subdomain must be refused")
 	}
 }
+
+// samePath is the folder-identity predicate: spellings that resolve to one
+// directory match, and a path that cannot be statted never matches.
+func TestSamePath(t *testing.T) {
+	root := t.TempDir()
+	a := filepath.Join(root, "a")
+	b := filepath.Join(root, "b")
+	if err := os.Mkdir(a, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(b, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if !samePath(a, a) {
+		t.Error("a path is the same folder as itself")
+	}
+	if !samePath(a, filepath.Join(root, "a", "..", "a")) {
+		t.Error("a spelling with . and .. still names the same folder")
+	}
+	if samePath(a, b) {
+		t.Error("two different folders must not be the same")
+	}
+	if samePath(a, filepath.Join(root, "missing")) {
+		t.Error("a missing path must not match an existing folder")
+	}
+	if samePath(filepath.Join(root, "missing"), a) {
+		t.Error("a missing path must not match an existing folder")
+	}
+}

@@ -91,6 +91,35 @@ func TestUpsertRefusesSameNameForAnotherPath(t *testing.T) {
 	}
 }
 
+// On a case-insensitive filesystem, re-linking the same folder under a
+// differently cased spelling is a re-link, not a collision: the two
+// spellings name one directory, so refusing would strand the site.
+func TestUpsertSameFolderDifferentCaseStaysAllowed(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "Platform")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Probe whether this filesystem folds case: on Linux the lowercase
+	// spelling is a different (missing) directory, so the test cannot run.
+	if _, err := os.Stat(filepath.Join(root, "platform")); err != nil {
+		t.Skip("filesystem is case-sensitive")
+	}
+	cfg := Default()
+	if err := cfg.Upsert(Site{Name: "platform", Path: dir}); err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.Upsert(Site{Name: "platform", Path: filepath.Join(root, "platform"), Secured: true}); err != nil {
+		t.Fatalf("differently cased spelling of the same folder must stay allowed: %v", err)
+	}
+	if got := len(cfg.Sites); got != 1 {
+		t.Fatalf("want 1 site, got %d: %+v", got, cfg.Sites)
+	}
+	if !cfg.Sites[0].Secured {
+		t.Fatalf("re-link must update the site: %+v", cfg.Sites[0])
+	}
+}
+
 func TestXdebugDetectionIsOnForOlderConfigs(t *testing.T) {
 	root := t.TempDir()
 	// "xdebug" loaded Xdebug for every request and was off by default; detection replaces it.

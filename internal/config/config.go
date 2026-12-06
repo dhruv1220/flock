@@ -441,7 +441,9 @@ func (c *Config) Upsert(site Site) error {
 		// it is the promotion to a linked site, and the parked folder stays parked.
 		// A linked site with the same name is a real collision — refusing keeps the
 		// first site from being silently overwritten by the second folder.
-		if s.Name == site.Name && !s.Parked && realPath(s.Path) != realPath(site.Path) {
+		// samePath compares filesystem identity, so a differently cased spelling
+		// of the same folder on macOS/Windows is a re-link, not a collision.
+		if s.Name == site.Name && !s.Parked && !samePath(s.Path, site.Path) {
 			return fmt.Errorf("%s is already linked to %s — unlink it first if you moved it, or link this folder under a different name", site.Name, s.Path)
 		}
 	}
