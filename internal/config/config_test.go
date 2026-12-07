@@ -120,6 +120,27 @@ func TestUpsertSameFolderDifferentCaseStaysAllowed(t *testing.T) {
 	}
 }
 
+// A relink through a symlink/`..` spelling that cleans to the stored
+// spelling but names a different folder is a collision, not a re-link:
+// accepting it would silently replace the first site with another folder.
+func TestUpsertSymlinkDotDotRelinkIsCollision(t *testing.T) {
+	root := t.TempDir()
+	stored, tricky, _ := symlinkDotDotLayout(t, root)
+	cfg := Default()
+	if err := cfg.Upsert(Site{Name: "app", Path: stored}); err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.Upsert(Site{Name: "app", Path: tricky}); err == nil {
+		t.Fatal("a relink through a symlink/.. spelling of a different folder must be refused")
+	}
+	if got := len(cfg.Sites); got != 1 {
+		t.Fatalf("want 1 site, got %d: %+v", got, cfg.Sites)
+	}
+	if cfg.Sites[0].Path != stored {
+		t.Fatalf("the first site must survive: %+v", cfg.Sites[0])
+	}
+}
+
 func TestXdebugDetectionIsOnForOlderConfigs(t *testing.T) {
 	root := t.TempDir()
 	// "xdebug" loaded Xdebug for every request and was off by default; detection replaces it.

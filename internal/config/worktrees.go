@@ -217,15 +217,25 @@ func (c *Config) worktreeSites(byName map[string]Site) {
 }
 
 // SamePath reports whether a and b are the same folder, also when one goes through a symlink.
-// When the spellings differ it compares filesystem identity, so two spellings of one folder on
-// a case-insensitive filesystem still match. When either path cannot be statted the answer is
+// It compares filesystem identity, never the cleaned spelling: a spelling that only cleans to
+// the same string can still name a different folder — when a symlink sits before `..`, the kernel
+// resolves `..` from the symlink's target, not from the spelling, so `link/..` does not cancel.
+// Resolving symlinks first covers that case; os.SameFile covers the case-insensitive case, where
+// two spellings of one folder differ only in case. The one exception is an identical spelling,
+// which always names the same folder (or nothing at all) — re-linking a folder stored verbatim
+// stays allowed even when the folder is gone. When either path cannot be statted the answer is
 // false — the caller treats that as "different", which can only refuse a link, never silently
 // replace one.
 func SamePath(a, b string) bool { return samePath(a, b) }
 
 func samePath(a, b string) bool {
-	if filepath.Clean(a) == filepath.Clean(b) || realPath(a) == realPath(b) {
+	if a == b {
 		return true
+	}
+	if ra, err := filepath.EvalSymlinks(a); err == nil {
+		if rb, err := filepath.EvalSymlinks(b); err == nil && ra == rb {
+			return true
+		}
 	}
 	ai, err := os.Stat(a)
 	if err != nil {
