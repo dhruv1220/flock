@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -235,6 +236,12 @@ func TestSamePath(t *testing.T) {
 // spelling of the stored folder.
 func symlinkDotDotLayout(t *testing.T, root string) (stored, tricky, same string) {
 	t.Helper()
+	if runtime.GOOS == "windows" {
+		// Windows removes `..` before following the symlink, so the
+		// tricky spelling names the stored folder there and the layout
+		// cannot tell the two folders apart.
+		t.Skip("windows resolves .. before following symlinks")
+	}
 	real := filepath.Join(root, "data", "real", "sub")
 	other := filepath.Join(root, "data", "other", "sub")
 	if err := os.MkdirAll(real, 0o755); err != nil {
