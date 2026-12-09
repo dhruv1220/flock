@@ -256,3 +256,18 @@ func realPath(path string) string {
 	}
 	return filepath.Clean(path)
 }
+
+// CleanPath is filepath.Clean for a folder a caller asked to link, with
+// one correction: Clean rewrites `..` lexically, so when a symlink sits
+// before the `..` the cleaned spelling can name a different folder from
+// the one the kernel opens — and a collision check against the cleaned
+// spelling would then bless the wrong folder. When the cleaned spelling
+// is not the same folder, the resolved path is returned instead. A path
+// that cannot be resolved keeps the cleaned spelling, as before.
+func CleanPath(path string) string {
+	cleaned := filepath.Clean(path)
+	if samePath(cleaned, path) {
+		return cleaned
+	}
+	return realPath(path)
+}

@@ -282,3 +282,28 @@ func TestSamePathSymlinkDotDot(t *testing.T) {
 		t.Error("a different spelling of the same folder must still match")
 	}
 }
+
+// CleanPath keeps the cleaned spelling when it names the same folder,
+// and resolves through symlinks when Clean's lexical `..` rewrite would
+// name a different one.
+func TestCleanPathSymlinkDotDot(t *testing.T) {
+	root := t.TempDir()
+	stored, tricky, same := symlinkDotDotLayout(t, root)
+	if got := CleanPath(stored); got != stored {
+		t.Errorf("CleanPath(stored) = %q, want the spelling kept %q", got, stored)
+	}
+	if got := CleanPath(same + "/"); got != same {
+		t.Errorf("CleanPath(same + /) = %q, want %q", got, same)
+	}
+	got := CleanPath(tricky)
+	if samePath(got, stored) {
+		t.Errorf("CleanPath(tricky) = %q, which names the stored folder, not the requested one", got)
+	}
+	if !samePath(got, tricky) {
+		t.Errorf("CleanPath(tricky) = %q, want the folder the tricky spelling opens", got)
+	}
+	missing := filepath.Join(root, "nope", "..", "gone")
+	if got, want := CleanPath(missing), filepath.Clean(missing); got != want {
+		t.Errorf("CleanPath(missing) = %q, want cleaned fallback %q", got, want)
+	}
+}
